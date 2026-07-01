@@ -1,0 +1,22 @@
+# Iteration 3: Asynchronous Event Loop (I/O Multiplexing)
+
+## 📖 Overview
+This iteration represents a massive paradigm shift. We completely abandon the memory-heavy Thread-per-Connection model and return to a **Single-Threaded** architecture. However, instead of blocking on individual sockets, we use a Linux kernel feature called `epoll` to achieve **I/O Multiplexing**, allowing one thread to monitor thousands of sockets simultaneously.
+
+## 🏗️ Architecture Deep Dive: How `epoll` Works
+Instead of the application continuously asking the OS, "Does socket 4 have data? Does socket 5 have data?" (which wastes CPU), `epoll` reverses the flow. The application tells the OS, "Here is a list of 10,000 sockets. Put my thread to sleep. Wake me up only when one or more of them have data ready."
+
+### Core `epoll` Mechanics:
+1. `epoll_create1()`: Creates an `epoll` instance inside the kernel.
+2. `epoll_ctl()`: (Control) Used to register sockets with the epoll instance. We register our main listening socket to watch for `EPOLLIN` (Incoming connection events).
+3. `epoll_wait()`: The heart of the event loop. The thread blocks here. The OS wakes the thread up and provides an array of *only* the sockets that are ready for action.
+
+## 🚦 Level-Triggered (LT) Mode
+By default, `epoll` operates in **Level-Triggered** mode. This means if a client sends 100 bytes of data, and your program only reads 50 bytes, `epoll_wait()` will immediately trigger again on the next loop to remind you about the remaining 50 bytes. It constantly nags you as long as the state is "ready."
+
+## 🚀 Strengths
+* **Unprecedented Scalability:** A single thread can manage tens of thousands of idle connections with negligible memory overhead. 
+* **O(1) Efficiency:** Unlike older multiplexing APIs (`select` and `poll`), which degrade in performance as the number of sockets increases, `epoll` uses a Red-Black Tree and a Ready List in the kernel, making it highly efficient regardless of scale.
+
+## 🛑 The Bottleneck: Blocking the Event Loop
+Because everything runs on a single thread, the event loop must iterate extremely fast. If a client requests a complex database query or a large file download, the thread must process that request. While it does, `epoll_wait()` cannot be called, meaning the server is deaf to all other clients. **CPU-bound tasks kill single-threaded event loops.**

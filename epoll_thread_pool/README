@@ -1,0 +1,21 @@
+# Iteration 4: The Reactor Pattern (Epoll + Thread Pool)
+
+## 📖 Overview
+This iteration combines the best of both worlds: the massive I/O scalability of `epoll` and the computational power of multi-threading. By decoupling the network reading logic from the business processing logic, we implement the industry-standard **Reactor Pattern**.
+
+## 🏗️ Architecture Deep Dive: The Reactor Pattern
+1. **The Boss (Main Thread / Reactor):** The main thread's *only* responsibility is to run the `epoll_wait` loop. It accepts connections, reads incoming bytes, and packages them into a `Task` object. It never performs heavy computation. 
+2. **The Workers (Thread Pool):** We pre-spawn a fixed number of threads (e.g., 8 threads corresponding to CPU cores) at startup. These threads sit idle.
+3. **The Queue (Producer-Consumer):** The Boss thread acts as a *Producer*, pushing tasks into a shared queue. The Worker threads act as *Consumers*, pulling tasks from the queue, processing the data, and sending the response back to the client.
+
+## 🛡️ Thread Pool Synchronization Mechanics
+Building a safe Thread Pool requires advanced synchronization:
+* **`std::queue`:** The data structure holding pending tasks.
+* **`std::mutex` & `std::unique_lock`:** Ensures the queue isn't corrupted when the Boss pushes a task and a Worker pulls a task simultaneously.
+* **`std::condition_variable`:** The secret sauce that prevents worker threads from burning CPU cycles while waiting for work. Workers call `cv.wait()`, which puts them into a deep OS-level sleep. When the Boss enqueues a task, it calls `cv.notify_one()`, instantly waking up exactly one worker to handle the task.
+
+## 🚀 Strengths
+The server is now highly resilient. If Client A requests a heavy database calculation, a Worker thread handles it in the background. The Boss thread immediately loops back to `epoll_wait` and continues serving Clients B, C, and D without skipping a beat.
+
+## 🛑 The Bottleneck: Level-Triggered Inefficiencies
+We are still using blocking sockets and Level-Triggered (LT) `epoll`. If a worker thread attempts to send a massive response, but the client's network buffer is full, the worker thread will block on `send()`. Furthermore, LT `epoll` can lead to "thundering herd" problems or unnecessary wakeups if multiple threads try to interact with the same socket state.

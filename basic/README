@@ -1,0 +1,24 @@
+# Iteration 2: Multi-Threaded Broadcast Chat Server
+
+## 📖 Overview
+To solve the "one client at a time" limitation of the basic server, this iteration introduces multi-threading. It transforms the echo server into a Broadcast Chat Room: every time a client sends a message, the server iterates through all active connections and forwards that message to everyone.
+
+## 🏗️ Architecture Deep Dive
+This utilizes the **Thread-per-Connection** model. 
+1. The Main Thread sits in an infinite loop, blocked purely on `accept()`.
+2. When a client connects, the Main Thread immediately spawns a brand new `std::thread` dedicated solely to that client.
+3. The new worker thread handles all `recv()` and `send()` calls for its assigned client, allowing the Main Thread to immediately go back to waiting for new connections.
+
+## 🛡️ Thread Safety & Concurrency
+Because multiple threads are now operating simultaneously, we introduce shared state and the risk of **Race Conditions**.
+* **Global State (`std::unordered_set<int>`):** We must keep track of all connected client sockets to broadcast messages.
+* **The Mutex (`std::mutex`):** If Thread A tries to add a new client to the set at the exact millisecond Thread B is iterating through the set to broadcast a message, the program will crash (Iterator Invalidation). We use a mutex to lock the data structure, ensuring only one thread can access it at a time.
+* **The Snapshot Technique:** Instead of locking the mutex while sending data over the network (which is slow), a thread quickly locks the mutex, copies (snapshots) the list of active clients, unlocks the mutex, and *then* loops through the copy to broadcast. 
+
+## 💥 Handling Network Interruptions (`SIGPIPE`)
+In a multi-client environment, clients drop off unpredictably. If a thread attempts to `send()` data to a socket that abruptly closed a millisecond prior, Linux raises a `SIGPIPE` signal, which instantly terminates the entire server process by default. We mitigate this by passing the `MSG_NOSIGNAL` flag to the `send()` call.
+
+## 🛑 The Bottleneck: The C10k Problem
+While this works beautifully for 10 or 100 users, it fails catastrophically at scale (known in Computer Science as the **C10k Problem**). 
+1. **Memory Overhead:** Every Linux thread requires a default stack size (often 2MB-8MB). 10,000 clients = 10,000 threads = ~20 to 80 Gigabytes of RAM just for idle threads.
+2. **Context Switching:** The CPU can only execute a few threads simultaneously. To manage 10,000 threads, the OS must constantly pause one thread, save its state, load another thread, and resume it. Under heavy load, the CPU spends more time "context switching" than actually processing network data.

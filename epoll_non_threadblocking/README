@@ -1,0 +1,28 @@
+# Iteration 5: Edge-Triggered Non-Blocking Reactor (The Pinnacle)
+
+## 📖 Overview
+This is the ultimate, production-grade C++ server architecture. It refines the Reactor Pattern by overhauling the underlying physics of how the sockets behave. By introducing **Non-Blocking Sockets** and **Edge-Triggered Epoll (`EPOLLET`)**, we replicate the exact asynchronous engine that powers high-performance reverse proxies and databases like Nginx and Redis.
+
+## 🏗️ Architecture Deep Dive: Level-Triggered vs. Edge-Triggered
+The critical shift in this iteration is moving from Level-Triggered (LT) to **Edge-Triggered (ET)** mode.
+* **LT (The Old Way):** "You have data. You still have data. Read the data!" (Continuous notification).
+* **ET (The New Way):** "State changed: Data has arrived." (Notifies exactly **once**).
+
+Because `epoll` in ET mode only notifies us once when the state shifts from empty to readable, if we do not read *every single byte* out of the OS buffer, the remaining data will sit there forever. `epoll` will never wake us up for it again.
+
+## ⚙️ Non-Blocking Sockets & The Drain Loop
+To safely read all data without freezing the server, we must fundamentally alter the sockets using `fcntl()` to set the `O_NONBLOCK` flag. 
+
+1. **The `while(true)` Loop:** Whenever an event triggers, we enter a loop calling `accept()` or `recv()` continuously.
+2. **`EAGAIN` / `EWOULDBLOCK`:** Because the socket is non-blocking, once we have drained every last byte from the OS buffer, the next `recv()` call does not freeze. Instead, it immediately returns an error code: `EAGAIN` (meaning "Try Again later, the buffer is empty").
+3. **Safe Exit:** Catching `EAGAIN` is our explicit signal that it is safe to break the loop and return control to `epoll_wait()`.
+
+## 🚀 Strengths
+* **Maximum CPU Efficiency:** By eliminating continuous `epoll` nagging (LT mode), CPU context switching and loop iterations are drastically reduced under heavy load.
+* **Immunity to Network Latency:** Threads are completely immune to slow clients or full network buffers. If a socket isn't ready to receive data, `send()` immediately returns `EAGAIN`, allowing the worker thread to queue the data for later rather than freezing.
+* **Production Ready:** This architecture squeezes the absolute maximum performance out of the Linux kernel's networking stack.
+
+## ⏭️ Next Steps
+With the core I/O engine complete, the next logical steps for evolving this software would be:
+1. **Protocol Parsing:** Implementing an HTTP parser within the Worker threads to transition this from a raw TCP server to a functional Web Server.
+2. **C++20 Coroutines:** Refactoring the asynchronous callbacks and state machines into `co_await` coroutines, flattening the asynchronous logic to make it read like synchronous, top-to-bottom code.
